@@ -3,7 +3,7 @@
 //
 // VERSION la cambia sola herramientas/publicar.js. Cuando cambia, el celular baja la
 // app nueva completa en segundo plano y la usa la próxima vez que se abre.
-const VERSION = 'c20279abe0';
+const VERSION = '43bfc7567f';
 const GUARDADO = 'app-' + VERSION;
 const ARCHIVOS = ['./', 'estilo.css', 'config.js', 'app.js', 'manifest.webmanifest', 'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/icono-iphone.png'];
 
