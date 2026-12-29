@@ -196,7 +196,10 @@ async function subirUno(item) {
     };
   });
   if (cambio) return 'repetir';
-  if (item.tipo === 'registrar') agregarUltimo(item);
+  if (item.tipo === 'registrar') {
+    agregarUltimo(item);
+    if (item.foto) recordarFoto(id, item.foto);
+  }
   return item.tipo === 'registrar' ? 'registrado' : 'listo';
 }
 
@@ -448,10 +451,10 @@ function listaUltimos(pendientes) {
   const lista = pendientes.filter((i) => i.tipo !== 'eliminar').reverse()
     .concat(datos.ultimos.filter((g) => !enEspera.has(g.id)));
   if (!lista.length) return [];
-  return [el('h2', {}, 'Últimos gastos'), ...lista.map(tarjeta)];
+  return [el('h2', {}, 'Últimos gastos'), ...lista.map((g) => tarjeta(g))];
 }
 
-function tarjeta(g) {
+function tarjeta(g, detalle = false) {
   const c = categoriaDe(g.categoria);
   const monto = g.total || g.monto;
   const conFoto = g.conFoto || !!g.foto;
@@ -460,16 +463,69 @@ function tarjeta(g) {
   else if (g.tipo) estado = '⏳ Pendiente de subir';
   else if (g.duplicado) estado = '⚠️ Puede estar repetido';
   else if (g.leyendo) estado = 'Leyendo la boleta…';
+  // En la lista, tocar los datos abre el gasto. Dentro del detalle ya no hace falta.
+  const datosGasto = [
+    el('span', { class: 'linea' }, el('span', {}, c.icono + ' ' + c.nombre), el('span', {}, monto ? enPesos(monto) : conFoto && !detalle ? '📷' : '')),
+    el('span', {}, g.eventos.map(nombreEvento).join(' + ')),
+    el('span', { class: 'suave' }, fechaCorta(g.fecha, true) + (g.proveedor ? ' · ' + g.proveedor : '')),
+    g.nota && el('span', { class: 'suave nota' }, '“' + g.nota + '”'),
+    estado && el('span', { class: 'estado' }, estado),
+    !detalle && el('span', { class: 'ver' }, (conFoto ? '📷 Ver la boleta' : 'Ver el gasto') + ' ›'),
+  ];
+  const volver = detalle ? () => pantallaDetalle(g) : pantallaInicio;
   return el('div', { class: 'gasto' },
-    el('div', { class: 'linea' }, el('span', {}, c.icono + ' ' + c.nombre), el('span', {}, monto ? enPesos(monto) : conFoto ? '📷' : '')),
-    el('div', {}, g.eventos.map(nombreEvento).join(' + ')),
-    el('div', { class: 'suave' }, fechaCorta(g.fecha, true) + (g.proveedor ? ' · ' + g.proveedor : '')),
-    g.nota && el('div', { class: 'suave nota' }, '“' + g.nota + '”'),
-    estado && el('div', { class: 'estado' }, estado),
+    detalle ? el('div', { class: 'datos' }, datosGasto) : el('button', { type: 'button', class: 'datos', onclick: () => pantallaDetalle(g) }, datosGasto),
+    detalle && conFoto && visorFoto(g),
     g.duplicado && !g.tipo && boton('Ver los dos y comparar', '', () => pantallaComparar(g)),
     g.revisado && !g.tipo
-      ? [el('div', { class: 'suave' }, '✔ Revisado por Martín'), el('div', { class: 'acciones' }, boton('Hay un error', '', () => pantallaRevisado(g)))]
-      : el('div', { class: 'acciones' }, boton('Corregir', '', () => pantallaCorregir(g)), boton('Eliminar', 'peligro', () => pantallaEliminar(g))));
+      ? [el('div', { class: 'suave' }, '✔ Revisado por Martín'), el('div', { class: 'acciones' }, boton('Hay un error', '', () => pantallaRevisado(g, volver)))]
+      : el('div', { class: 'acciones' }, boton('Corregir', '', () => pantallaCorregir(g, volver)), boton('Eliminar', 'peligro', () => pantallaEliminar(g, volver))));
+}
+
+function pantallaDetalle(g) {
+  mostrar([el('h1', {}, 'Tu gasto'), tarjeta(g, true)], { volver: pantallaInicio });
+}
+
+const fotosVistas = new Map(); // las últimas fotos bajadas, para no pedirlas dos veces
+function recordarFoto(id, foto) {
+  fotosVistas.set(id, foto);
+  if (fotosVistas.size > 6) fotosVistas.delete(fotosVistas.keys().next().value);
+}
+
+/** Muestra la boleta de un gasto. Si ya subió, la trae de Google. Al tocarla se agranda. */
+function visorFoto(g) {
+  const caja = el('div', { class: 'visor' });
+  const poner = (foto) => {
+    const ayuda = el('p', { class: 'suave centro' }, 'Toca la foto para agrandarla.');
+    const b = el('button', { type: 'button', 'aria-pressed': 'false', 'aria-label': 'Agrandar la boleta' }, el('img', { src: 'data:image/jpeg;base64,' + foto, alt: 'Foto de la boleta' }));
+    const marco = el('div', { class: 'marco' }, b);
+    b.addEventListener('click', (e) => {
+      const antes = b.getBoundingClientRect();
+      const x = e.detail ? (e.clientX - antes.left) / antes.width : 0.5;
+      const y = e.detail ? (e.clientY - antes.top) / antes.height : 0;
+      const grande = marco.classList.toggle('agrandada');
+      b.setAttribute('aria-pressed', String(grande));
+      ayuda.textContent = grande ? 'Muévela con el dedo. Tócala para achicarla.' : 'Toca la foto para agrandarla.';
+      marco.scrollTo(b.offsetWidth * x - marco.clientWidth / 2, b.offsetHeight * y - marco.clientHeight / 2); // queda donde se tocó
+    });
+    caja.replaceChildren(marco, ayuda);
+  };
+  const traer = async () => {
+    caja.replaceChildren(el('p', { class: 'suave', role: 'status' }, 'Buscando la foto…'));
+    let aviso;
+    try {
+      const r = await llamar('comparar', { id: g.id }); // también sirve para pedir la foto de un solo gasto
+      if (r.codigo === 'sin_permiso') { if (perfil) pedirPinDeNuevo(); return; }
+      if (r.ok && r.este.foto) { recordarFoto(g.id, r.este.foto); poner(r.este.foto); return; }
+      aviso = r.ok ? 'No se encontró la foto en Drive.' : r.error;
+    } catch (e) {
+      aviso = 'No se pudo traer la foto. Revisa la conexión.';
+    }
+    caja.replaceChildren(el('p', { class: 'aviso' }, aviso), boton('Reintentar', '', traer));
+  };
+  const foto = g.foto || fotosVistas.get(g.id);
+  if (foto) poner(foto); else traer();
+  return caja;
 }
 
 // ───────────── 8. Registrar: monto (sin boleta) → categoría → evento → guardar ─────────────
@@ -650,16 +706,16 @@ async function pantallaComparar(g) {
 }
 
 /** Martín ya lo revisó: se puede corregir igual, pero él tendrá que revisarlo de nuevo. */
-function pantallaRevisado(g) {
+function pantallaRevisado(g, volver = pantallaInicio) {
   mostrar([
     el('h1', {}, 'Martín ya revisó este gasto'),
     el('p', {}, 'Si hay un error, puedes corregirlo. Le quedará un aviso a Martín para que lo revise de nuevo.'),
-    boton('Corregir igual', 'principal', () => pantallaCorregir({ ...g, aunRevisado: true })),
+    boton('Corregir igual', 'principal', () => pantallaCorregir({ ...g, aunRevisado: true }, volver)),
     boton('Dejarlo como está', '', () => history.back()),
-  ], { volver: pantallaInicio });
+  ], { volver });
 }
 
-function pantallaCorregir(g) {
+function pantallaCorregir(g, volver = pantallaInicio) {
   let categoria = g.categoria;
   const conFoto = g.conFoto || !!g.foto;
   const grilla = grillaCategorias(categoria, (id) => {
@@ -687,14 +743,15 @@ function pantallaCorregir(g) {
   });
   mostrar([
     el('h1', {}, 'Corregir gasto'),
+    conFoto && visorFoto(g),
     el('h2', {}, '¿Para qué evento?'), eventos.nodo,
     monto.nodo, nota.nodo,
     el('h2', {}, '¿Qué compraste?'), grilla,
     el('div', { class: 'fijo' }, error, guardar),
-  ], { volver: pantallaInicio });
+  ], { volver });
 }
 
-function pantallaEliminar(g) {
+function pantallaEliminar(g, volver = pantallaInicio) {
   const c = categoriaDe(g.categoria);
   const monto = g.total || g.monto;
   const si = boton('Sí, eliminar', 'principal peligro', async () => {
@@ -717,7 +774,7 @@ function pantallaEliminar(g) {
       el('div', {}, g.eventos.map(nombreEvento).join(' + ')),
       el('div', { class: 'suave' }, fechaCorta(g.fecha, true))),
     si, boton('No, dejarlo', '', () => history.back()),
-  ], { volver: pantallaInicio });
+  ], { volver });
 }
 
 // ───────────── 10. Partida ─────────────
