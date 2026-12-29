@@ -9,7 +9,6 @@
 
 // ───────────── 1. Lo que se recuerda en el celular ─────────────
 
-const USUARIOS = ['Jota', 'Martín', 'Mamá'];
 const LADO_FOTO = 1600; // píxeles del lado largo
 const CALIDAD_FOTO = 0.8;
 const ESPERA_MAXIMA = 90000; // milisegundos antes de dar por perdida una subida
@@ -103,7 +102,7 @@ async function refrescar() {
 function pedirPinDeNuevo() {
   perfil = null;
   localStorage.removeItem('perfil');
-  pantallaUsuario('Hay que escribir el PIN de nuevo. Tus gastos pendientes siguen guardados.');
+  pantallaPin('Hay que escribir el PIN de nuevo. Tus gastos pendientes siguen guardados.');
 }
 
 // ───────────── 3. Subir la cola ─────────────
@@ -349,7 +348,7 @@ let ofrecerInstalar = null; // Chrome avisa cuando se puede instalar
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   ofrecerInstalar = e;
-  if (pantalla === 'usuario') pantallaUsuario();
+  if (pantalla === 'pin') pantallaPin();
 });
 
 function avisoInstalar() {
@@ -359,7 +358,7 @@ function avisoInstalar() {
       const oferta = ofrecerInstalar;
       ofrecerInstalar = null;
       await oferta.prompt();
-      pantallaUsuario();
+      pantallaPin();
     }));
   }
   if (/iPhone|iPad/.test(navigator.userAgent)) {
@@ -368,45 +367,65 @@ function avisoInstalar() {
   return null;
 }
 
-function pantallaUsuario(aviso) {
-  mostrar([
-    el('h1', {}, '¿Quién usa este celular?'),
-    aviso && el('p', { class: 'aviso' }, aviso),
-    !perfil && avisoInstalar(),
-    ...USUARIOS.map((u) => boton(u, 'principal', () => pantallaPin(u))),
-  ], { volver: perfil ? pantallaInicio : null, nombre: 'usuario' });
-}
-
-function pantallaPin(usuario) {
+/** Primero el PIN y después el nombre: la lista de personas solo la ve quien sabe el PIN. */
+function pantallaPin(aviso) {
   const entrada = el('input', { type: 'password', class: 'pin', inputmode: 'numeric', maxlength: '6', autocomplete: 'off', 'aria-label': 'PIN de 6 números' });
   const error = el('p', { role: 'alert' });
-  const entrar = boton('Entrar', 'principal', async () => {
-    if (!/^\d{6}$/.test(entrada.value)) { avisar('El PIN tiene 6 números.'); return; }
-    entrar.disabled = true;
-    entrar.textContent = 'Revisando…';
+  const avisar = (texto) => { error.textContent = texto; error.className = 'aviso error'; };
+  const seguir = boton('Seguir', 'principal', async () => {
+    const pin = entrada.value;
+    if (!/^\d{6}$/.test(pin)) { avisar('El PIN tiene 6 números.'); return; }
+    seguir.disabled = true;
+    seguir.textContent = 'Revisando…';
+    const antes = cambios;
     try {
-      const r = await llamar('entrar', { usuario, pin: entrada.value });
+      const r = await llamar('entrar', { usuario: '', pin });
+      if (antes !== cambios) return;
       if (!r.ok) { entrada.value = ''; avisar(r.error); return; }
-      perfil = { usuario: r.usuario, llave: r.llave };
-      memoria.guardar('perfil', perfil);
-      if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); // pide que el celular no borre la cola
-      pantallaInicio();
-      actualizarTodo();
+      pantallaPersona(pin, r.personas);
     } catch (e) {
       avisar('No hay conexión. Para escribir el PIN necesitas internet.');
     } finally {
-      entrar.disabled = false;
-      entrar.textContent = 'Entrar';
+      seguir.disabled = false;
+      seguir.textContent = 'Seguir';
     }
   });
-  const avisar = (texto) => { error.textContent = texto; error.className = 'aviso error'; };
-  entrada.addEventListener('keydown', (e) => { if (e.key === 'Enter') entrar.click(); });
+  entrada.addEventListener('keydown', (e) => { if (e.key === 'Enter') seguir.click(); });
   mostrar([
-    el('h1', {}, 'Hola, ' + usuario),
-    el('p', {}, 'Escribe el PIN de 6 números. Se pide una sola vez.'),
-    entrada, error, entrar,
-  ], { volver: () => pantallaUsuario() });
+    el('h1', {}, perfil ? 'Cambiar usuario' : 'Hola'),
+    aviso && el('p', { class: 'aviso' }, aviso),
+    !perfil && avisoInstalar(),
+    el('p', {}, 'Escribe el PIN de 6 números.' + (perfil ? '' : ' Se pide una sola vez.')),
+    entrada, error, seguir,
+  ], { volver: perfil ? pantallaInicio : null, nombre: 'pin' });
   entrada.focus();
+}
+
+function pantallaPersona(pin, personas) {
+  const error = el('p', { role: 'alert' });
+  const botones = personas.map((nombre) => boton(nombre, 'principal', async () => {
+    botones.forEach((b) => { b.disabled = true; });
+    const antes = cambios;
+    let r;
+    try { r = await llamar('entrar', { usuario: nombre, pin }); } catch (e) { r = { error: 'No hay conexión. Inténtalo de nuevo.' }; }
+    if (antes !== cambios) return;
+    if (!r.ok) {
+      botones.forEach((b) => { b.disabled = false; });
+      error.textContent = r.error;
+      error.className = 'aviso error';
+      return;
+    }
+    perfil = { usuario: r.usuario, llave: r.llave };
+    memoria.guardar('perfil', perfil);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); // pide que el celular no borre la cola
+    pantallaInicio();
+    actualizarTodo();
+  }));
+  mostrar([
+    el('h1', {}, '¿Quién usa este celular?'),
+    !personas.length && el('p', { class: 'aviso' }, 'No hay personas activas. Martín tiene que agregarlas en la hoja Personas de la planilla.'),
+    ...botones, error,
+  ], { volver: () => pantallaPin() });
 }
 
 // ───────────── 7. Inicio y últimos gastos ─────────────
@@ -415,14 +434,14 @@ async function pantallaInicio() {
   const antes = cambios;
   const pendientes = await cola.todos();
   if (antes !== cambios) return; // mientras tanto, la persona pasó a otra pantalla
-  if (!perfil) return pantallaUsuario();
+  if (!perfil) return pantallaPin();
   if (!datos) {
     mostrar([el('h1', {}, 'Cargando…'), el('p', {}, 'Si demora, revisa tu conexión a internet.'), boton('Reintentar', '', refrescar)], { actualizar: pantallaInicio, nombre: 'cargando' });
     return;
   }
   const empezar = (foto) => pantallaCategoria({ foto });
   mostrar([
-    el('div', { class: 'barra' }, el('strong', {}, 'Hola, ' + perfil.usuario), boton('Cambiar usuario', '', () => pantallaUsuario())),
+    el('div', { class: 'barra' }, el('strong', {}, 'Hola, ' + perfil.usuario), boton('Cambiar usuario', '', () => pantallaPin())),
     mensaje && el('p', { class: 'aviso', role: 'alert' }, mensaje),
     avisoPendientes(pendientes),
     el('h1', {}, '¿En qué gastaste?'),
